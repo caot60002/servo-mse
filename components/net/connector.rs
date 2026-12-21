@@ -18,7 +18,7 @@ use hyper::body::Bytes;
 use hyper::rt::Executor;
 use hyper_rustls::{HttpsConnector as HyperRustlsHttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::legacy::connect::proxy::{SocksV5, Tunnel};
 use hyper_util::client::legacy::connect::{
     Connected, Connection, HttpConnector as HyperHttpConnector,
 };
@@ -646,6 +646,15 @@ impl Service<Destination> for ProxyConnector {
     fn call(&mut self, req: Destination) -> Self::Future {
         match self.matcher.intercept(&req) {
             Some(intercept) => {
+                if matches!(intercept.uri().scheme_str(), Some("socks5" | "socks5h")) {
+                    let mut tunnel = SocksV5::new(intercept.uri().clone(), self.client.clone());
+                    if let Some((username, password)) = intercept.raw_auth() {
+                        tunnel = tunnel.with_auth(username.to_owned(), password.to_owned());
+                    }
+                    return Box::pin(tunnel.call(req).map_err(|error| {
+                        ConnectionError::ProxyError(BoxError::from(error))
+                    }));
+                }
                 let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                 let final_tunnel = if let Some(auth) = intercept.basic_auth() {
                     tunnel.with_auth(auth.clone())
