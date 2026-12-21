@@ -2736,11 +2736,7 @@ impl HTMLMediaElement {
         // in principle infinite), update the duration attribute to the value positive Infinity.
         // Note: The user agent will queue a media element task given the media element to fire an
         // event named durationchange at the element at this point.
-        self.duration.set(
-            metadata
-                .duration
-                .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
-        );
+        self.duration.set(self.media_duration(metadata.duration));
         self.queue_media_element_task_to_fire_event(atom!("durationchange"));
 
         // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
@@ -2810,8 +2806,15 @@ impl HTMLMediaElement {
         );
     }
 
+    fn media_duration(&self, duration: Option<Duration>) -> f64 {
+        if let Some(source) = self.media_source.get() {
+            return source.backend().duration().unwrap_or(f64::INFINITY);
+        }
+        duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64())
+    }
+
     fn playback_duration_changed(&self, duration: Option<Duration>) {
-        let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+        let duration = self.media_duration(duration);
 
         if self.duration.get() == duration {
             return;

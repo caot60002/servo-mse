@@ -118,7 +118,6 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
     }
 }
 
-#[derive(PartialEq)]
 enum PlayerSource {
     Seekable(ServoSrc),
     Stream(ServoMediaStreamSrc),
@@ -282,7 +281,8 @@ impl PlayerInner {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
-        if let Some(ref metadata) = self.last_metadata &&
+        if self.stream_type == StreamType::Seekable &&
+            let Some(ref metadata) = self.last_metadata &&
             let Some(ref duration) = metadata.duration &&
             duration < &time::Duration::new(time as u64, 0)
         {
@@ -367,6 +367,17 @@ impl PlayerInner {
     }
 
     pub fn seekable(&self) -> Vec<Range<f64>> {
+        #[cfg(feature = "media-source")]
+        if let Some(PlayerSource::MediaSource(ref source)) = self.source {
+            let duration = servo_media_player::MediaSourceBackend::duration(source);
+            if let Some(duration) = duration.filter(|duration| duration.is_finite()) {
+                return std::iter::once(0.0..duration).collect();
+            }
+            let buffered = self.buffered();
+            return buffered.last().map_or_else(Vec::new, |range| {
+                std::iter::once(0.0..range.end).collect()
+            });
+        }
         // if the servosrc is seekable, we should return the duration of the media
         if let Some(metadata) = self.last_metadata.as_ref() &&
             metadata.is_seekable &&

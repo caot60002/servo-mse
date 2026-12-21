@@ -19,35 +19,58 @@ use servo_media_player::{
 
 /// GStreamer's MSE objects must be kept alive independently of the URI source
 /// element, which is owned by the playback pipeline.
-#[derive(Clone, PartialEq)]
-pub struct GStreamerMediaSource(MediaSource);
+#[derive(Clone)]
+pub struct GStreamerMediaSource {
+    native: MediaSource,
+    // None lets the backend infer the duration from initialisation segments.
+    // Some(None) represents a duration explicitly set to positive infinity.
+    declared_duration: Arc<Mutex<Option<Option<ClockTime>>>>,
+}
 
 impl GStreamerMediaSource {
     pub fn new() -> Result<Self, glib::BoolError> {
         if gstreamer::ElementFactory::find("msesrc").is_none() {
             return Err(glib::bool_error!("The GStreamer MSE plugin is unavailable"));
         }
-        Ok(Self(MediaSource::new()))
+        let native = MediaSource::new();
+        let declared_duration = Arc::new(Mutex::new(None));
+        let duration = Arc::downgrade(&declared_duration);
+        native.connect_duration_notify(move |source| {
+            let Some(duration) = duration.upgrade() else {
+                return;
+            };
+            let expected = *duration.lock().unwrap();
+            // GStreamer also estimates duration from individual SourceBuffers.
+            // Preserve the duration the application set for the presentation.
+            if let Some(expected) = expected && source.duration() != expected {
+                let _ = source.set_duration(expected);
+            }
+        });
+        Ok(Self {
+            native,
+            declared_duration,
+        })
     }
 
     pub fn attach(&self, element: &gstreamer::Element) -> Result<(), glib::BoolError> {
         let source = element
             .downcast_ref::<MseSrc>()
             .ok_or_else(|| glib::bool_error!("Expected a GStreamer MSE source"))?;
-        self.0.attach(source);
+        self.native.attach(source);
         Ok(())
     }
 
     pub fn detach(&self) {
-        if self.0.ready_state() != gstreamer_mse::MediaSourceReadyState::Closed {
-            self.0.detach();
+        self.declared_duration.lock().unwrap().take();
+        if self.native.ready_state() != gstreamer_mse::MediaSourceReadyState::Closed {
+            self.native.detach();
         }
     }
 }
 
 impl MediaSourceBackend for GStreamerMediaSource {
     fn buffered(&self) -> Vec<Range<f64>> {
-        let buffers = self.0.active_source_buffers();
+        let buffers = self.native.active_source_buffers();
         let ranges = (0..buffers.length()).filter_map(|index| {
             buffers
                 .index(index)
@@ -77,7 +100,7 @@ impl MediaSourceBackend for GStreamerMediaSource {
         if media_type.contains('\0') {
             return Err(MediaSourceError::NotSupported);
         }
-        let buffer = self.0.add_source_buffer(media_type).map_err(media_error)?;
+        let buffer = self.native.add_source_buffer(media_type).map_err(media_error)?;
         Ok(Arc::new(GStreamerSourceBuffer::new(buffer)))
     }
 
@@ -85,7 +108,7 @@ impl MediaSourceBackend for GStreamerMediaSource {
         let buffer = (buffer as &dyn std::any::Any)
             .downcast_ref::<GStreamerSourceBuffer>()
             .ok_or(MediaSourceError::NotFound)?;
-        self.0
+        self.native
             .remove_source_buffer(&buffer.buffer)
             .map_err(media_error)
     }
@@ -95,7 +118,7 @@ impl MediaSourceBackend for GStreamerMediaSource {
         else {
             return false;
         };
-        let active = self.0.active_source_buffers();
+        let active = self.native.active_source_buffers();
         (0..active.length()).any(|index| active.index(index).as_ref() == Some(&buffer.buffer))
     }
 
@@ -105,7 +128,12 @@ impl MediaSourceBackend for GStreamerMediaSource {
             Some(MediaSourceEndError::Network) => MediaSourceEOSError::Network,
             Some(MediaSourceEndError::Decode) => MediaSourceEOSError::Decode,
         };
-        self.0.end_of_stream(reason).map_err(media_error)
+        let declared = self.declared_duration.lock().unwrap().take();
+        if let Err(error) = self.native.end_of_stream(reason) {
+            *self.declared_duration.lock().unwrap() = declared;
+            return Err(media_error(error));
+        }
+        Ok(())
     }
 
     fn detach(&self) {
@@ -113,13 +141,23 @@ impl MediaSourceBackend for GStreamerMediaSource {
     }
 
     fn duration(&self) -> Option<f64> {
-        self.0.duration().map(ClockTime::seconds_f64)
+        if let Some(duration) = *self.declared_duration.lock().unwrap() {
+            return Some(duration.map_or(f64::INFINITY, ClockTime::seconds_f64));
+        }
+        self.native
+            .duration()
+            .filter(|duration| *duration != ClockTime::ZERO)
+            .map(ClockTime::seconds_f64)
     }
 
     fn set_duration(&self, seconds: f64) -> Result<(), MediaSourceError> {
-        self.0
-            .set_duration(clock_time(seconds)?)
-            .map_err(media_error)
+        let duration = clock_time(seconds)?;
+        let previous = self.declared_duration.lock().unwrap().replace(duration);
+        if let Err(error) = self.native.set_duration(duration) {
+            *self.declared_duration.lock().unwrap() = previous;
+            return Err(media_error(error));
+        }
+        Ok(())
     }
 }
 
@@ -394,6 +432,7 @@ mod tests {
         let buffer = source
             .add_buffer(r#"audio/mp4; codecs="mp4a.40.2""#)
             .unwrap();
+        source.set_duration(12.0).unwrap();
 
         let (sender, receiver) = mpsc::channel();
         buffer
@@ -406,6 +445,8 @@ mod tests {
             .unwrap();
         wait_for_update(receiver);
         assert!(buffer.buffered().unwrap().is_empty());
+        assert_eq!(source.duration(), Some(12.0));
+        assert_eq!(source.native.duration(), Some(ClockTime::from_seconds(12)));
 
         let (sender, receiver) = mpsc::channel();
         buffer
@@ -429,6 +470,7 @@ mod tests {
             ranges.iter().any(|range| range.end - range.start > 0.5),
             "{ranges:?}"
         );
+        assert_eq!(source.native.duration(), Some(ClockTime::from_seconds(12)));
 
         let deadline = Instant::now() + Duration::from_secs(8);
         let sample = loop {

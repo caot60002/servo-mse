@@ -18,8 +18,8 @@ On Windows, copy the build's `libEGL.dll` and `libGLESv2.dll` next to `servoshel
 ## Verification
 
 - The Windows build completed with GStreamer 1.28.10. The backend test opened `mse://` through `playbin3`, appended the AAC fixture, and read PCM samples.
-- A WebDriver test on a local page exercised the JavaScript constructor, `URL.createObjectURL()`, typed-array appends, revocation after attachment, `endOfStream()`, and `HTMLMediaElement.play()`. The audio reached `HAVE_ENOUGH_DATA` and its playback clock advanced.
-- The [official SoundCloud widget](https://developers.soundcloud.com/docs/api/html5-widget) for [Crab Rave](https://soundcloud.com/monstercat/noisestorm-crab-rave) reported continuous progress for 17.7 seconds in one run. Servoshell recorded widget JavaScript errors in the console even though progress continued during the sample. The result covers the widget in a signed-out session.
-- Seeking in the widget still needs verification. A request for 20 seconds returned a progress sample at 16.8 seconds after eight seconds. A separate test on the full SoundCloud track page timed out while querying the DOM.
+- A WebDriver test on a local page exercised the JavaScript constructor, `URL.createObjectURL()`, typed-array appends, revocation after attachment, `endOfStream()`, playback, and seeking back to 0.25 seconds. The audio reached `HAVE_ENOUGH_DATA` and resumed after the seek.
+- The [official SoundCloud widget](https://developers.soundcloud.com/docs/api/html5-widget) for [Crab Rave](https://soundcloud.com/monstercat/noisestorm-crab-rave) progressed past 3 seconds, accepted a seek to 20 seconds, and continued past 21 seconds. The clock stopped during pause and advanced after resume. The widget's console still showed nonfatal JavaScript errors during the test.
+- On the full SoundCloud track page, selecting Play opened the sign-in dialog in a fresh profile. Account playback was not tested.
 
 This prototype covers the window and object URL path. Worker-side Media Source and cross-window object URL resolution are outside its current coverage. The Web Platform Tests remain the source of truth for conformance.
