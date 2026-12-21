@@ -16,6 +16,8 @@ pub(crate) fn gstreamer_plugins() -> Vec<String> {
     plugins.extend_from_slice(WINDOWS_PLUGINS);
     #[cfg(target_os = "macos")]
     plugins.extend_from_slice(MACOS_PLUGINS);
+    #[cfg(feature = "media-gstreamer-mse")]
+    plugins.push("gstmse");
 
     let (prefix, suffix) = if cfg!(target_os = "windows") {
         ("", ".dll")

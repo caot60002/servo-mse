@@ -55,7 +55,6 @@ use crate::dom::bindings::codegen::Bindings::TextTrackBinding::{
     TextTrackKind, TextTrackMethods, TextTrackMode,
 };
 use crate::dom::bindings::codegen::Bindings::TextTrackCueBinding::TextTrackCueMethods;
-use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
     MediaStreamOrBlob, VideoTrackOrAudioTrackOrTextTrack,
@@ -86,6 +85,7 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
 use crate::dom::mediaerror::MediaError;
 use crate::dom::mediafragmentparser::MediaFragmentParser;
 use crate::dom::medialist::MediaList;
+use crate::dom::mediasource::MediaSource;
 use crate::dom::mediastream::MediaStream;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
@@ -188,6 +188,7 @@ pub(crate) struct HTMLMediaElement {
     ready_state: Cell<ReadyState>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
     src_object: DomRefCell<Option<SrcObject>>,
+    media_source: MutNullableDom<MediaSource>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
     #[no_trace]
     current_src: AtomicRefCell<String>,
@@ -411,6 +412,7 @@ impl HTMLMediaElement {
             network_state: Cell::new(NetworkState::Empty),
             ready_state: Cell::new(ReadyState::HaveNothing),
             src_object: Default::default(),
+            media_source: MutNullableDom::new(None),
             current_src: Default::default(),
             generation_id: Cell::new(0),
             fired_loadeddata_event: Cell::new(false),
@@ -1623,6 +1625,13 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
     fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
+        let resource = match resource {
+            Resource::Url(ref url) => self
+                .global()
+                .lookup_media_source_url(url.as_str())
+                .map_or(resource, Resource::MediaSource),
+            _ => resource,
+        };
         if let Err(e) = self.create_media_player(&resource) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
@@ -1638,6 +1647,10 @@ impl HTMLMediaElement {
 
         // Step 5. Run the appropriate steps from the following list:
         match resource {
+            Resource::MediaSource(source) => {
+                self.media_source.set(Some(&source));
+                source.open();
+            },
             Resource::Url(url) => {
                 // Step 5.remote.1. Optionally, run the following substeps. This is the expected
                 // behavior if the user agent intends to not attempt to fetch the resource until the
@@ -1689,7 +1702,7 @@ impl HTMLMediaElement {
                 if let Some(ref src_object) = *self.src_object.borrow() {
                     match src_object {
                         SrcObject::Blob(blob) => {
-                            let blob_url = URL::CreateObjectURL(&self.global(), blob);
+                            let blob_url = URL::create_blob_url(&self.global(), blob);
                             *self.blob_url.borrow_mut() =
                                 Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                             self.fetch_request(cx, None, None);
@@ -2240,6 +2253,12 @@ impl HTMLMediaElement {
 
     fn create_media_player(&self, resource: &Resource) -> Result<(), ()> {
         let stream_type = match *resource {
+            Resource::MediaSource(ref source) => {
+                if !source.is_closed() {
+                    return Err(());
+                }
+                StreamType::MediaSource
+            },
             Resource::Object => {
                 if let Some(ref src_object) = *self.src_object.borrow() {
                     match src_object {
@@ -2313,6 +2332,12 @@ impl HTMLMediaElement {
 
         let player_id = {
             let player_guard = player.lock().unwrap();
+            if let Resource::MediaSource(source) = resource
+                && let Err(error) = player_guard.set_media_source(source.backend())
+            {
+                error!("Could not attach media source: {error:?}");
+                return Err(());
+            }
 
             // We flag the media to enable download buffering when it's supposed to be big and
             // that happens heuristically for videos with preload="auto" and audio that loops.
@@ -2360,6 +2385,10 @@ impl HTMLMediaElement {
     }
 
     fn reset_media_player(&self, no_gc: &NoGC) {
+        if let Some(source) = self.media_source.get() {
+            source.close();
+            self.media_source.set(None);
+        }
         if self.player.borrow().is_none() {
             return;
         }
@@ -3872,6 +3901,7 @@ impl MicrotaskRunnable for MediaElementMicrotask {
 enum Resource {
     Object,
     Url(ServoUrl),
+    MediaSource(DomRoot<MediaSource>),
 }
 
 #[derive(Debug, MallocSizeOf, PartialEq)]

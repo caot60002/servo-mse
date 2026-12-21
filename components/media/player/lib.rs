@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::any::Any;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 extern crate servo_media_streams as streams;
@@ -96,6 +98,73 @@ pub enum StreamType {
     Stream,
     /// The stream is seekable.
     Seekable,
+    /// An application-managed stream with time-based seekable buffers.
+    MediaSource,
+}
+
+pub trait MediaSourceBackend: Any + Send + Sync {
+    fn buffered(&self) -> Vec<Range<f64>>;
+    fn add_buffer(
+        &self,
+        media_type: &str,
+    ) -> Result<Arc<dyn SourceBufferBackend>, MediaSourceError>;
+    fn remove_buffer(&self, buffer: &dyn SourceBufferBackend) -> Result<(), MediaSourceError>;
+    fn is_active_buffer(&self, buffer: &dyn SourceBufferBackend) -> bool;
+    fn end(&self, error: Option<MediaSourceEndError>) -> Result<(), MediaSourceError>;
+    fn detach(&self);
+    fn duration(&self) -> Option<f64>;
+    fn set_duration(&self, seconds: f64) -> Result<(), MediaSourceError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaSourceError {
+    InvalidState,
+    Type,
+    NotSupported,
+    NotFound,
+    QuotaExceeded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaSourceEndError {
+    Network,
+    Decode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceBufferUpdate {
+    Completed,
+    Aborted,
+    Failed,
+}
+
+pub type UpdateCallback = Box<dyn FnOnce(SourceBufferUpdate) + Send>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceBufferMode {
+    Segments,
+    Sequence,
+}
+
+pub trait SourceBufferBackend: Any + Send + Sync {
+    fn buffered(&self) -> Result<Vec<Range<f64>>, MediaSourceError>;
+    fn mode(&self) -> SourceBufferMode;
+    fn set_mode(&self, mode: SourceBufferMode) -> Result<(), MediaSourceError>;
+    fn timestamp_offset(&self) -> f64;
+    fn set_timestamp_offset(&self, seconds: f64) -> Result<(), MediaSourceError>;
+    fn append_window_start(&self) -> f64;
+    fn set_append_window_start(&self, seconds: f64) -> Result<(), MediaSourceError>;
+    fn append_window_end(&self) -> f64;
+    fn set_append_window_end(&self, seconds: f64) -> Result<(), MediaSourceError>;
+    fn append(&self, bytes: Vec<u8>, callback: UpdateCallback) -> Result<(), MediaSourceError>;
+    fn remove(
+        &self,
+        start: f64,
+        end: f64,
+        callback: UpdateCallback,
+    ) -> Result<(), MediaSourceError>;
+    fn abort(&self) -> Result<(), MediaSourceError>;
+    fn cancel_update_callback(&self);
 }
 
 pub trait Player: Send + MediaInstance + MallocSizeOf {
@@ -116,6 +185,9 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn set_playback_rate(&self, playback_rate: f64) -> Result<(), PlayerError>;
     fn playback_rate(&self) -> f64;
     fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError>;
+    fn set_media_source(&self, _source: &dyn MediaSourceBackend) -> Result<(), PlayerError> {
+        Err(PlayerError::SetStreamFailed)
+    }
     fn end_of_stream(&self) -> Result<(), PlayerError>;
     /// Get the list of time ranges in seconds that have been buffered.
     fn buffered(&self) -> Vec<Range<f64>>;

@@ -173,6 +173,7 @@ pub struct Preferences {
     pub dom_fullscreen_test: bool,
     // feature: Gamepad API | #10977 | Web/API/Gamepad_API
     pub dom_gamepad_enabled: bool,
+    pub dom_media_source_enabled: bool,
     // feature: Geolocation API | #38903 | Web/API/Geolocation_API
     pub dom_geolocation_enabled: bool,
     /// Make the built-in geolocation backend report a fixed position instead of reporting that
@@ -471,6 +472,7 @@ impl Preferences {
             dom_fontface_enabled: false,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
+            dom_media_source_enabled: false,
             dom_geolocation_enabled: false,
             dom_geolocation_test_position_enabled: false,
             dom_geolocation_test_accuracy: 0.0,

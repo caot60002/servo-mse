@@ -8,6 +8,8 @@ pub mod audio_stream_reader;
 mod datachannel;
 mod device_monitor;
 pub mod media_capture;
+#[cfg(feature = "media-source")]
+pub mod media_source;
 pub mod media_stream;
 mod media_stream_source;
 pub mod player;
@@ -198,6 +200,20 @@ impl GStreamerBackend {
 
 impl Backend for GStreamerBackend {
     #[expect(clippy::redundant_clone, reason = "False positive")]
+    #[cfg(feature = "media-source")]
+    fn create_media_source(&self) -> Option<Arc<dyn servo_media_player::MediaSourceBackend>> {
+        media_source::GStreamerMediaSource::new()
+            .ok()
+            .map(|source| Arc::new(source) as Arc<dyn servo_media_player::MediaSourceBackend>)
+    }
+
+    #[cfg(feature = "media-source")]
+    fn supports_media_source_type(&self, media_type: &str) -> bool {
+        !media_type.contains('\0')
+            && gstreamer::ElementFactory::find("msesrc").is_some()
+            && gstreamer_mse::MediaSource::is_type_supported(media_type)
+    }
+
     fn create_player(
         &self,
         context_id: &ClientContextId,

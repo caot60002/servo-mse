@@ -17,7 +17,7 @@ use audio::sink::AudioSinkError;
 use player::audio::AudioRenderer;
 use player::context::PlayerGLContext;
 use player::video::VideoFrameRenderer;
-use player::{Player, PlayerEvent, StreamType};
+use player::{MediaSourceBackend, Player, PlayerEvent, StreamType};
 use servo_base::generic_channel::GenericCallback;
 use streams::capture::MediaTrackConstraintSet;
 use streams::device_monitor::MediaDeviceMonitor;
@@ -39,6 +39,14 @@ pub trait BackendDeInit {
 }
 
 pub trait Backend: Send + Sync {
+    fn create_media_source(&self) -> Option<Arc<dyn MediaSourceBackend>> {
+        None
+    }
+
+    fn supports_media_source_type(&self, _media_type: &str) -> bool {
+        false
+    }
+
     fn create_player(
         &self,
         id: &ClientContextId,

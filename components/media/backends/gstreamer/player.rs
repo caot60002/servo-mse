@@ -122,6 +122,8 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
 enum PlayerSource {
     Seekable(ServoSrc),
     Stream(ServoMediaStreamSrc),
+    #[cfg(feature = "media-source")]
+    MediaSource(crate::media_source::GStreamerMediaSource),
 }
 
 impl MallocSizeOf for PlayerSource {
@@ -197,7 +199,7 @@ impl PlayerInner {
     }
 
     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
 
@@ -277,7 +279,7 @@ impl PlayerInner {
     }
 
     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
         if let Some(ref metadata) = self.last_metadata &&
@@ -326,6 +328,10 @@ impl PlayerInner {
     }
 
     pub fn buffered(&self) -> Vec<Range<f64>> {
+        #[cfg(feature = "media-source")]
+        if let Some(PlayerSource::MediaSource(ref source)) = self.source {
+            return servo_media_player::MediaSourceBackend::buffered(source);
+        }
         let mut buffered_ranges = vec![];
 
         let Some(duration) = self
@@ -474,6 +480,9 @@ pub struct GStreamerPlayer {
     is_ready: Arc<Once>,
     /// Indicates whether the type of media stream to be played is a live stream.
     stream_type: StreamType,
+    #[cfg(feature = "media-source")]
+    #[ignore_malloc_size_of = "External Type"]
+    media_source: std::cell::OnceCell<crate::media_source::GStreamerMediaSource>,
     /// Decorator used to setup the video sink and process the produced frames.
     #[conditional_malloc_size_of]
     render: Arc<Mutex<GStreamerRender>>,
@@ -528,6 +537,8 @@ impl GStreamerPlayer {
             video_renderer,
             is_ready: Arc::new(Once::new()),
             stream_type,
+            #[cfg(feature = "media-source")]
+            media_source: std::cell::OnceCell::new(),
             render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
             download_buffering_enabled: AtomicBool::new(false),
         }
@@ -673,6 +684,16 @@ impl GStreamerPlayer {
                     PlayerError::Backend(format!("servosrc registration error: {error:?}"))
                 })?;
                 "servosrc://".to_value()
+            },
+            StreamType::MediaSource => {
+                #[cfg(feature = "media-source")]
+                if self.media_source.get().is_some() {
+                    "mse://".to_value()
+                } else {
+                    return Err(PlayerError::SetStreamFailed);
+                }
+                #[cfg(not(feature = "media-source"))]
+                return Err(PlayerError::SetStreamFailed);
             },
         };
         player.set_property("uri", &uri);
@@ -910,6 +931,8 @@ impl GStreamerPlayer {
             let sender_clone = sender.clone();
             let is_ready_clone = self.is_ready.clone();
             let observer = self.observer.clone();
+            #[cfg(feature = "media-source")]
+            let media_source = self.media_source.get().cloned();
             pipeline.connect("source-setup", false, move |args| {
                 let source = args[1].get::<gstreamer::Element>().unwrap();
 
@@ -995,6 +1018,23 @@ impl GStreamerPlayer {
                         });
                         PlayerSource::Stream(media_stream_src)
                     },
+                    StreamType::MediaSource => {
+                        #[cfg(feature = "media-source")]
+                        {
+                            let media_source = media_source.as_ref()?;
+                            if let Err(error) = media_source.attach(&source) {
+                                let _ =
+                                    notify!(sender, Err(PlayerError::Backend(error.to_string())));
+                                return None;
+                            }
+                            is_ready_clone.call_once(|| {
+                                let _ = notify!(sender, Ok(()));
+                            });
+                            PlayerSource::MediaSource(media_source.clone())
+                        }
+                        #[cfg(not(feature = "media-source"))]
+                        return None;
+                    },
                 };
 
                 inner.set_src(source);
@@ -1066,6 +1106,23 @@ macro_rules! inner_player_proxy {
 }
 
 impl Player for GStreamerPlayer {
+    #[cfg(feature = "media-source")]
+    fn set_media_source(
+        &self,
+        source: &dyn servo_media_player::MediaSourceBackend,
+    ) -> Result<(), PlayerError> {
+        if self.stream_type != StreamType::MediaSource || self.inner.borrow().is_some() {
+            return Err(PlayerError::SetStreamFailed);
+        }
+        let source = (source as &dyn std::any::Any)
+            .downcast_ref::<crate::media_source::GStreamerMediaSource>()
+            .ok_or(PlayerError::SetStreamFailed)?;
+        self.media_source
+            .set(source.clone())
+            .map_err(|_| PlayerError::SetStreamFailed)?;
+        self.setup()
+    }
+
     inner_player_proxy!(play, ());
     inner_player_proxy!(pause, ());
     inner_player_proxy_getter!(paused, bool, DEFAULT_PAUSED);
@@ -1129,6 +1186,10 @@ impl MediaInstance for GStreamerPlayer {
 impl Drop for GStreamerPlayer {
     fn drop(&mut self) {
         let _ = self.stop();
+        #[cfg(feature = "media-source")]
+        if let Some(source) = self.media_source.get() {
+            source.detach();
+        }
         let (tx_ack, rx_ack) = mpsc::channel();
         let _ = self
             .backend_chan
